@@ -15,6 +15,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Extract Android project
+        run: unzip -o StayDesk_Android_GitHub_Fixed.zip -d .
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
