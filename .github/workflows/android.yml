@@ -1,37 +1,45 @@
-
 name: Build StayDesk APK
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Android project
-        run: unzip -o StayDesk_Android_GitHub_Fixed.zip -d .
-
-      - name: Set up JDK
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Extract Android Project
+        run: |
+          mkdir -p StayDeskProject
+          unzip -o "StayDesk_Android_Studio_Project(1).zip" -d StayDeskProject
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Build APK
-        run: gradle assembleDebug
+        working-directory: StayDeskProject
+        run: gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: StayDesk-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: StayDeskProject/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+ 
