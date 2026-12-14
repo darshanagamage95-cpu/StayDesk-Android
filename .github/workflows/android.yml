@@ -1,65 +1,54 @@
-name: Build StayDesk APK
+-- StayDesk: add optional public social media and website links per property.
+-- Run this in Supabase SQL Editor before deploying the updated website.
+-- Existing properties and bookings are preserved; all links default to empty.
 
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
+alter table public.properties
+  add column if not exists social_links jsonb not null default '{}'::jsonb;
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+-- Update the public single-property response so customer booking pages can show the links.
+-- This keeps the existing token-based access model: only the property matching p_token is returned.
+create or replace function public.staydesk_public_property(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  p public.properties%rowtype;
+  occupied jsonb;
+begin
+  select * into p
+  from public.properties
+  where public_token = p_token and is_active = true;
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+  if not found then
+    return jsonb_build_object('property', null, 'bookings', '[]'::jsonb);
+  end if;
 
-      - name: Find and extract Android project ZIP
-        id: project
-        shell: bash
-        run: |
-          ZIP_FILE=$(find . -maxdepth 2 -type f -name 'StayDesk_Android_Studio_Project*.zip' -print -quit)
-          if [ -z "$ZIP_FILE" ]; then
-            echo 'Android project ZIP was not found. Upload StayDesk_Android_Studio_Project ZIP to the repository root.'
-            exit 1
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/android-project"
-          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/android-project"
-          SETTINGS_FILE=$(find "$GITHUB_WORKSPACE/android-project" -type f -name settings.gradle -print -quit)
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo 'settings.gradle was not found inside the ZIP.'
-            exit 1
-          fi
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "app/build.gradle is missing from $PROJECT_DIR"
-            exit 1
-          fi
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Android project directory: $PROJECT_DIR"
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'start_date', b.start_date,
+    'end_date', case when b.status = 'Not Available' then (b.end_date + 1) else b.end_date end
+  )), '[]'::jsonb)
+  into occupied
+  from public.bookings b
+  where b.property_id = p.id and b.status <> 'Cancelled';
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+  return jsonb_build_object(
+    'property', jsonb_build_object(
+      'name', p.name,
+      'type', coalesce(p.type, 'Property'),
+      'location', p.location,
+      'description', p.notes,
+      'photo_urls', to_jsonb(coalesce(p.photo_urls, '{}'::text[])),
+      'photo_categories', coalesce(p.photo_categories, '{}'::jsonb),
+      'google_maps_url', coalesce(p.google_maps_url, ''),
+      'social_links', coalesce(p.social_links, '{}'::jsonb),
+      'whatsapp_number', p.whatsapp_number
+    ),
+    'bookings', occupied
+  );
+end;
+$$;
 
-      - name: Install Android SDK 35
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Install Gradle 8.9
-        run: |
-          curl -fsSLo /tmp/gradle-8.9-bin.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
-          unzip -q /tmp/gradle-8.9-bin.zip -d /tmp
-
-      - name: Build APK
-        run: /tmp/gradle-8.9/bin/gradle --no-daemon -p "${{ steps.project.outputs.dir }}" assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: StayDesk-APK
-          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+revoke all on function public.staydesk_public_property(text) from public;
+grant execute on function public.staydesk_public_property(text) to anon, authenticated;
